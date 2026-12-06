@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flux_transfer/flux_transfer.dart';
 import 'package:path_provider/path_provider.dart';
@@ -35,6 +36,9 @@ class _TusUploadPageState extends State<TusUploadPage> {
   void initState() {
     super.initState();
     _tasks.addAll(widget.manager.tasks);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_restoreUploads(showMessage: false));
+    });
   }
 
   @override
@@ -115,33 +119,24 @@ class _TusUploadPageState extends State<TusUploadPage> {
     }
   }
 
-  Future<void> _restoreUploads() async {
-    final url = _urlController.text.trim();
-    final uri = Uri.tryParse(url);
-    if (uri == null || !(uri.isScheme('http') || uri.isScheme('https'))) {
-      _showMessage('Enter the tus creation URL before restoring uploads.');
-      return;
-    }
-
+  Future<void> _restoreUploads({bool showMessage = true}) async {
+    if (_isRestoring) return;
     setState(() => _isRestoring = true);
     try {
-      final metadataKey = _metadataKeyController.text.trim();
-      final metadataValue = _metadataValueController.text;
       final token = _tokenController.text.trim();
       final restored = await widget.manager.restorePersistedUploads(
         rebuild: (record) => UploadRequest(
-          url: url,
+          url: record.url,
           filePath: record.filePath,
           id: record.id,
+          fileName: _displayNameFromPath(record.filePath),
           headers: {
             if (token.isNotEmpty)
               'Authorization': token.startsWith('Bearer ')
                   ? token
                   : 'Bearer $token',
           },
-          protocol: TusUploadProtocol(
-            metadata: {if (metadataKey.isNotEmpty) metadataKey: metadataValue},
-          ),
+          protocol: const TusUploadProtocol(),
         ),
       );
       if (!mounted) return;
@@ -150,7 +145,9 @@ class _TusUploadPageState extends State<TusUploadPage> {
           if (!_tasks.contains(task)) _tasks.add(task);
         }
       });
-      _showMessage('Restored ${restored.length} saved upload(s).');
+      if (showMessage && restored.isNotEmpty) {
+        _showMessage('Restored ${restored.length} saved upload(s).');
+      }
     } on Object catch (error) {
       _showMessage('Could not restore uploads: $error');
     } finally {
@@ -441,6 +438,11 @@ class _TusUploadPageState extends State<TusUploadPage> {
       borderSide: const BorderSide(color: AppColors.accent),
     ),
   );
+}
+
+String _displayNameFromPath(String path) {
+  final name = path.split(RegExp(r'[\\/]')).last;
+  return name.replaceFirst(RegExp(r'^nice-upload-\d+-'), '');
 }
 
 class _FieldLabel extends StatelessWidget {

@@ -374,6 +374,10 @@ final tasks = await uploads.restorePersistedUploads(
 // tasks are paused with their progress; call task.start() to continue.
 ```
 
+Restoring a task does not start a network request. Start it only when the user
+chooses to resume. In the example app, opening the **Tus upload** screen
+automatically restores saved uploads and leaves them paused.
+
 If the local file was changed in the meantime, the old partial upload is discarded and the file is uploaded again from the start.
 
 > **Note:** `sentBytes` counts bytes handed to the network, which can be a little ahead of the server (OS buffers). With tus it is corrected to the server-confirmed value after every chunk.
