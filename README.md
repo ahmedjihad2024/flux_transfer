@@ -1,6 +1,8 @@
 # Flux Transfer
 
-<img src="https://raw.githubusercontent.com/ahmedjihad2024/flux_transfer/master/assets/flux_transfer_logo.png" alt="Flux Transfer logo" width="160">
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ahmedjihad2024/flux_transfer/master/assets/flux_transfer_logo.png" alt="Flux Transfer logo" width="160">
+</p>
 
 [![pub package](https://img.shields.io/pub/v/flux_transfer.svg)](https://pub.dev/packages/flux_transfer)
 
