@@ -1,6 +1,6 @@
 name: flux_transfer
 description: "A file transfer library for Flutter with segmented downloads, resumable tus uploads, pause/resume/cancel, progress, persistence and retries."
-version: 1.4.0
+version: 1.4.1
 repository: https://github.com/ahmedjihad2024/flux_transfer
 issue_tracker: https://github.com/ahmedjihad2024/flux_transfer/issues
 topics:

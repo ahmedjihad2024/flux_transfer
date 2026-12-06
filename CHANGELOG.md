@@ -1,3 +1,8 @@
+## 1.4.1
+
+### Changed
+* Centered and resized the package logo at the top of the README.
+
 ## 1.4.0
 
 ### Added
