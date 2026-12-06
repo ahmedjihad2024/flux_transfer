@@ -1,10 +1,39 @@
-# Nice Downloader
+# Flux Transfer
 
-[![pub package](https://img.shields.io/pub/v/nice_downloader.svg)](https://pub.dev/packages/nice_downloader)
+[![pub package](https://img.shields.io/pub/v/flux_transfer.svg)](https://pub.dev/packages/flux_transfer)
 
-A powerful, easy-to-use file downloader for Flutter — downloads files **fast** using multiple parallel connections (like IDM), with pause/resume, speed limiting, and automatic recovery from network drops.
+A Flutter package for downloading and uploading files. It includes progress updates, pause and resume, speed limits, retries, and saved task state. Large downloads can use multiple connections. Resumable uploads use the tus protocol.
 
-## ✨ What it can do
+## Contents
+
+- [Start here](#start-here)
+  - [What it can do](#what-it-can-do)
+  - [Install](#install)
+  - [Quick start](#quick-start)
+- [Downloads](#downloads)
+  - [Progress](#showing-progress)
+  - [Pause, resume, and cancel](#pause-resume-and-cancel)
+  - [Speed limit](#speed-limit)
+  - [Restore downloads after restart](#restore-downloads-after-app-restart)
+  - [Request headers](#request-headers)
+  - [Configuration](#configuration)
+  - [How parallel downloads work](#how-parallel-downloads-work)
+  - [Interceptors](#interceptors)
+- [Uploads](#uploads)
+  - [Choose an upload protocol](#choose-an-upload-protocol)
+  - [tus and custom creation data](#tus-and-custom-creation-data)
+  - [Backend requirements](#backend-requirements)
+  - [Restore uploads after restart](#restore-uploads-after-app-restart)
+- [More](#more)
+  - [Error handling](#error-handling)
+  - [Replace components](#replace-components)
+  - [Troubleshooting](#troubleshooting)
+  - [Example app](#example-app)
+  - [License](#license)
+
+## Start here
+
+### What it can do
 
 | | |
 |---|---|
@@ -14,22 +43,23 @@ A powerful, easy-to-use file downloader for Flutter — downloads files **fast**
 | 🔁 **Auto retry** | Network dropped? It reconnects and continues by itself |
 | 🛡️ **Data safety** | If the partial file gets damaged, it detects and re-downloads only the broken part |
 | 🔌 **Interceptors** | Hook into every step (start, progress, complete, error…) for logging, analytics, etc. |
+| ⬆️ **Uploads** | Same API for uploading: live progress, pause / resume / cancel, resumable uploads (tus) that survive app restarts |
 
 ---
 
-## 📦 Install
+### Install
 
 ```yaml
 dependencies:
-  nice_downloader: ^1.3.0
+  flux_transfer: ^1.4.0
 ```
 
 ---
 
-## 🚀 Quick start (3 steps)
+### Quick start
 
 ```dart
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 // 1. Create ONE manager for your whole app
 final manager = DownloadManager();
@@ -51,7 +81,9 @@ That's it! The file name is taken from the server or the URL automatically (you 
 
 ---
 
-## 📊 Showing progress
+## Downloads
+
+### Showing progress
 
 Every event on `progressStream` is a `DownloadProgress` with everything your UI needs:
 
@@ -70,7 +102,7 @@ task.progressStream.listen((progress) {
 
 You can also read the latest snapshot any time with `task.progress` (no stream needed).
 
-### Statuses
+#### Statuses
 
 | Status | Meaning |
 |---|---|
@@ -86,7 +118,7 @@ Handy helpers: `status.isActive`, `status.isFinished`, `status.canStart`.
 
 ---
 
-## ⏯️ Pause, Resume, Cancel
+### Pause, resume, and cancel
 
 ```dart
 await task.pause();    // stop, keep the partial file
@@ -99,7 +131,7 @@ Invalid calls are safe — pausing an idle task or starting a running one simply
 
 ---
 
-## 🚦 Speed limit
+### Speed limit
 
 **If you don't set anything, downloads run at max speed.** Three ways to limit:
 
@@ -119,7 +151,7 @@ The limit is the **total** speed — all parallel connections share it.
 
 ---
 
-## 🔄 Restore downloads after app restart
+### Restore downloads after app restart
 
 Progress is saved automatically (using Hive). When your app starts:
 
@@ -135,7 +167,7 @@ A resumed download continues from where it stopped — even segmented ones conti
 
 ---
 
-## 🔐 Downloads that need login (headers)
+### Request headers
 
 ```dart
 manager.createDownload(
@@ -147,7 +179,7 @@ manager.createDownload(
 
 ---
 
-## ⚙️ Configuration (all optional!)
+### Configuration
 
 Everything has a sensible default — only set what you want to change:
 
@@ -184,7 +216,7 @@ final manager = DownloadManager(
 
 ---
 
-## ⚡ How the speed comes from (segmented downloads)
+### How parallel downloads work
 
 When the server supports it, big files are downloaded like IDM does:
 
@@ -205,7 +237,7 @@ If a server complains about too many connections (HTTP 429), the downloader auto
 
 ---
 
-## 🔌 Interceptors — hook into every step
+### Interceptors
 
 Want logging, notifications, analytics, or to modify requests? Extend `DownloadInterceptor` and override only what you need:
 
@@ -237,7 +269,120 @@ Register it once: `DownloadConfig(interceptors: [MyInterceptor()])`. A throwing 
 
 ---
 
-## ❗ Error handling
+## Uploads
+
+### Upload a file
+
+Uploads work like downloads: create a task, listen to progress, pause / resume / cancel.
+
+```dart
+final uploads = UploadManager();
+
+final task = await uploads.createUpload(
+  url: 'https://api.example.com/files',
+  filePath: photo.path,
+  headers: {'Authorization': 'Bearer $token'},
+);
+
+task.progressStream.listen((p) {
+  print('${p.percent}%  ${p.readableSent} / ${p.readableTotal}  ${p.readableSpeed}');
+  if (p.status == UploadStatus.completed) print(p.response!.body); // server's answer
+});
+
+await task.start(); // starts the upload and completes when it stops
+```
+
+In an app, start the task from your upload action. Call `pause()`, `resume()`,
+or `cancel()` from the matching UI buttons while it is running. Set
+`task.speedLimit = 500 * 1024` to cap it at 500 KB/s; you can change this while
+the upload is running.
+
+#### Choose an upload protocol
+
+| Protocol | Use it when the server… | Pause keeps progress? |
+|---|---|---|
+| `MultipartUploadProtocol()` *(default)* | accepts a normal form upload (`multipart/form-data`) — most REST APIs | ❌ restarts from 0 |
+| `RawUploadProtocol()` | takes the file as the request body — pre-signed URLs (S3, GCS, signed upload URLs) | ❌ restarts from 0 |
+| `TusUploadProtocol()` | speaks the open [tus](https://tus.io) resumable-upload protocol | ✅ continues from the exact byte |
+
+```dart
+// Resumable upload (large videos, flaky networks):
+final task = await uploads.createUpload(
+  url: 'https://tus.example.com/files',
+  filePath: video.path,
+  id: 'video-1',
+  contentType: 'video/mp4',
+  protocol: TusUploadProtocol(
+    chunkSize: 5 * 1024 * 1024,
+    metadata: {'parentId': '123'}, // optional application metadata
+  ),
+);
+```
+
+`task.canResume` tells your UI which kind it is, so you can show "Paused — will restart" for the first two.
+
+#### tus and custom creation data
+
+`TusUploadProtocol` implements the tus 1.0.0 creation and core upload flow:
+
+| Request | Purpose |
+|---|---|
+| `POST <endpoint>` | Create an upload; sends `Upload-Length` and optional `Upload-Metadata`, then saves the returned `Location`. |
+| `HEAD <upload URL>` | Read the server's `Upload-Offset` before continuing. |
+| `PATCH <upload URL>` | Send the next bytes at that offset. |
+| `DELETE <upload URL>` | Best-effort cleanup when canceling; server support depends on tus termination support. |
+
+The tus server may expose `OPTIONS` for capability discovery. The client uses the standard creation, offset, and patch requests directly. Once the offset reaches the upload length, tus considers the upload complete; an app-specific `/complete` request is only needed if your backend defines extra processing beyond tus.
+
+Use `metadata` for extra values your backend expects during creation. Values are encoded in the standard `Upload-Metadata` header, alongside the automatically added `filename` and `filetype` entries. For a service that specifically requires query parameters or extra headers on the initial `POST`, configure them separately:
+
+```dart
+protocol: TusUploadProtocol(
+  metadata: {'parentId': '123'},
+  creationQueryParameters: {'parentId': '123'}, // service-specific
+  creationHeaders: {'X-Upload-Category': 'media'}, // POST only
+),
+```
+
+Query parameters and custom headers are service-specific conventions, not tus metadata. Shared headers such as authorization belong on `UploadRequest.headers` so they are sent with `POST`, `HEAD`, `PATCH`, and `DELETE`.
+
+#### Backend requirements
+
+| You want | Backend must |
+|---|---|
+| Progress, speed limit, cancel, retries | **nothing special** — any endpoint that accepts the upload. Progress is measured on the phone. |
+| Pause / resume **from the same byte**, also after the app was closed | **support a resumable protocol.** Easiest: [tus](https://tus.io) (use tusd, or a service that has it built in — Supabase Storage, Cloudflare Stream, Vimeo, …). Without it the only option is "restart from zero". |
+
+A custom API can do the same job if it offers three things: *create an upload session*, *tell how many bytes it already has* (e.g. `HEAD`/`GET`), and *accept bytes at an offset* (e.g. `PATCH` with `Upload-Offset`). If you build that, write a small `UploadProtocol` subclass for it.
+
+Also remember: the server must **not** limit request size below your files (HTTP 413) and must allow the `Authorization` header you send. Client errors like 400 / 403 / 413 fail immediately (retrying can't fix them); timeouts, 429 and 5xx are retried.
+
+#### Restore uploads after app restart
+
+```dart
+final tasks = await uploads.restorePersistedUploads(
+  rebuild: (record) => UploadRequest(
+    url: record.url,
+    filePath: record.filePath,
+    id: record.id,
+    headers: {'Authorization': 'Bearer $freshToken'}, // tokens are never stored
+    protocol: TusUploadProtocol(
+      metadata: {'parentId': '123'},
+    ),
+  ),
+);
+// tasks are paused with their progress; call task.start() to continue.
+```
+
+If the local file was changed in the meantime, the old partial upload is discarded and the file is uploaded again from the start.
+
+> **Note:** `sentBytes` counts bytes handed to the network, which can be a little ahead of the server (OS buffers). With tus it is corrected to the server-confirmed value after every chunk.
+
+---
+
+## More
+
+### Error handling
 
 All errors are typed and arrive in `progress.error` when `status == failed`:
 
@@ -257,7 +402,7 @@ Call `task.start()` to retry a failed download — it continues from the saved b
 
 ---
 
-## 🧰 Advanced: swap any part
+### Replace components
 
 Every piece is an interface you can replace via `DownloadConfig` — no core code changes needed:
 
@@ -272,7 +417,7 @@ Every piece is an interface you can replace via `DownloadConfig` — no core cod
 
 ---
 
-## 🛟 Troubleshooting
+### Troubleshooting
 
 **The download fails with 403** — some sites (e.g. behind Cloudflare's "Just a moment…" page) block all download managers and require a real browser. Not fixable from any downloader. For sites you're logged into, pass your browser's cookies via `headers: {'Cookie': '...'}`.
 
@@ -287,10 +432,10 @@ http://ipv4.download.thinkbroadband.com/50MB.zip
 
 ---
 
-## 📱 Full example
+### Example app
 
-The [example app](example/) is a complete mini download manager (URL input, progress cards, pause/continue, speed controls, restore on startup) — a great starting point for your own UI.
+The [example app](example/) includes download and upload screens with progress, pause/resume, and speed controls.
 
-## 📄 License
+### License
 
 [MIT](LICENSE)

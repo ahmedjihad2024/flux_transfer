@@ -7,7 +7,7 @@
 /// The limit can be changed while a download is running via
 /// [DownloadTask.speedLimit].
 class BandwidthThrottle {
-  BandwidthThrottle({int? bytesPerSecond}) : _bytesPerSecond = bytesPerSecond;
+  BandwidthThrottle({this._bytesPerSecond});
 
   final Stopwatch _watch = Stopwatch()..start();
   int? _bytesPerSecond;

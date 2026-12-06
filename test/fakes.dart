@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 /// Serves [content] from memory, honoring range requests like a real server.
 class FakeDownloadClient extends DownloadClient {

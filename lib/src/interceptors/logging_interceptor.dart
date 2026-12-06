@@ -11,7 +11,7 @@ import 'download_interceptor.dart';
 /// DownloadConfig(interceptors: [LoggingInterceptor()])
 /// ```
 class LoggingInterceptor extends DownloadInterceptor {
-  const LoggingInterceptor({this.name = 'nice_downloader'});
+  const LoggingInterceptor({this.name = 'flux_transfer'});
 
   /// Logger name shown in the DevTools logging view.
   final String name;

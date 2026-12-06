@@ -9,8 +9,8 @@ class DownloadConnection {
     required this.supportsResume,
     this.suggestedFileName,
     this.fileExtension,
-    Future<void> Function()? onClose,
-  }) : _onClose = onClose;
+    this._onClose,
+  });
 
   /// The remote file bytes, starting at the requested offset.
   final Stream<List<int>> byteStream;

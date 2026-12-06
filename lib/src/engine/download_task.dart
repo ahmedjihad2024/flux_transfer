@@ -11,9 +11,11 @@ import '../io/file_writer.dart';
 import '../network/connectivity_checker.dart';
 import '../network/download_client.dart';
 import '../network/retry_policy.dart';
+import '../network/stall_guard.dart';
 import '../storage/download_record.dart';
 import '../storage/download_repository.dart';
 import '../utils/crc32.dart';
+import '../utils/safe_file_name.dart';
 import 'bandwidth_throttle.dart';
 import 'segment.dart';
 import 'segment_downloader.dart';
@@ -44,27 +46,22 @@ import 'speed_tracker.dart';
 /// `start()` while downloading) are no-ops — never crashes.
 class DownloadTask {
   DownloadTask({
-    required DownloadRequest request,
-    required DownloadClient client,
-    required DownloadRepository repository,
+    required this._request,
+    required this._client,
+    required this._repository,
     required ConnectivityChecker connectivityChecker,
-    required RetryPolicy retryPolicy,
-    required InterceptorChain interceptors,
-    required SegmentPlanner segmentPlanner,
+    required this._retryPolicy,
+    required this._interceptors,
+    required this._segmentPlanner,
     required DownloadFileWriter Function() fileWriterFactory,
     int? speedLimit,
     this.waitForConnection = false,
     this.verifyOnResume = true,
     this.progressInterval = const Duration(milliseconds: 100),
-    this.connectionStagger = const Duration(milliseconds: 200),
+    this.connectionStagger = const Duration(milliseconds: 50),
+    this.stallTimeout = const Duration(seconds: 30),
   })  : _throttle = BandwidthThrottle(bytesPerSecond: speedLimit),
-        _request = request,
-        _client = client,
-        _repository = repository,
         _connectivity = connectivityChecker,
-        _retryPolicy = retryPolicy,
-        _interceptors = interceptors,
-        _segmentPlanner = segmentPlanner,
         _writerFactory = fileWriterFactory,
         _writer = fileWriterFactory();
 
@@ -76,6 +73,9 @@ class DownloadTask {
   /// connections in the same instant trips rate limiters (HTTP 429) on many
   /// servers; a small ramp keeps them happy at negligible cost.
   final Duration connectionStagger;
+
+  /// Fail (and retry) a connection that delivers no data for this long.
+  final Duration? stallTimeout;
 
   /// Cooldown before retrying with fewer connections after a 429 whose
   /// response carried no `Retry-After` header.
@@ -128,6 +128,16 @@ class DownloadTask {
   int? _concurrencyCap; // learned from 429s; sticks for the task's lifetime
   bool _disposed = false;
 
+  /// Identifies the live run. Every start / pause / cancel / dispose bumps
+  /// it, so a run that was superseded while it was still awaiting (e.g.
+  /// pause() then start() during "connecting") can never write, subscribe or
+  /// complete anything — it just notices it is stale and returns.
+  int _runId = 0;
+
+  /// Unique identifier for this task: [DownloadRequest.id] when provided, or
+  /// [DownloadRequest.url] otherwise.
+  Object get id => _request.id ?? _request.url;
+
   /// What this task downloads and where it stores it.
   DownloadRequest get request => _request;
 
@@ -171,10 +181,13 @@ class DownloadTask {
       await _interceptors.notifyStart(this);
     }
 
+    final runId = ++_runId;
     try {
-      await _run();
+      await _run(runId);
+    } on _SupersededRun {
+      return;
     } catch (error, stackTrace) {
-      await _fail(error, stackTrace);
+      if (_runId == runId && !_disposed) await _fail(error, stackTrace);
     }
   }
 
@@ -214,6 +227,7 @@ class DownloadTask {
     _ensureNotDisposed();
     if (!status.isActive) return;
 
+    _runId++;
     await _closeIO();
     _emit(_progress.copyWith(
         status: DownloadStatus.paused, bytesPerSecond: null));
@@ -222,13 +236,18 @@ class DownloadTask {
 
   /// Cancels the download, removing the persisted state and — unless
   /// [deleteFile] is `false` — the partial file.
-  Future<void> cancel({bool deleteFile = true}) async {
+  ///
+  /// A **completed** download is left untouched (cancel has nothing to
+  /// abort), unless you pass `deleteFile: true` explicitly to delete it.
+  Future<void> cancel({bool? deleteFile}) async {
     _ensureNotDisposed();
     if (status == DownloadStatus.canceled) return;
+    if (status == DownloadStatus.completed && deleteFile == null) return;
 
+    _runId++;
     await _closeIO();
     final path = _filePath;
-    if (deleteFile && path != null) {
+    if ((deleteFile ?? true) && path != null) {
       try {
         await _writer.delete(path);
       } catch (_) {
@@ -255,19 +274,24 @@ class DownloadTask {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
+    _runId++;
     await _closeIO();
     await _controller.close();
   }
 
   // ─────────────────────────── internals ───────────────────────────
 
-  Future<void> _run() async {
+  bool _stale(int runId) => _disposed || _runId != runId || !status.isActive;
+
+  Future<void> _run(int runId) async {
     if (!await _connectivity.hasConnection()) {
       if (!waitForConnection) throw const NoConnectionException();
       await _connectivity.waitForConnection();
     }
+    if (_stale(runId)) return;
 
     final restored = await _restorePersistedState(verify: verifyOnResume);
+    if (_stale(runId)) return;
 
     // A segmented download from a previous session — resume each segment.
     final restoredSegments = restored.segments;
@@ -278,7 +302,7 @@ class DownloadTask {
         await _complete();
         return;
       }
-      await _startSegmented(restoredSegments);
+      await _startSegmented(restoredSegments, runId);
       return;
     }
 
@@ -289,9 +313,9 @@ class DownloadTask {
       return;
     }
 
-    final connection = await _openWithRetry(offset);
-    if (_disposed || !status.isActive) {
-      // Canceled or paused while the connection was being opened.
+    final connection = await _openWithRetry(offset, runId);
+    if (_stale(runId)) {
+      // Canceled, paused (or paused and restarted) while connecting.
       await connection.close();
       return;
     }
@@ -323,7 +347,7 @@ class DownloadTask {
         ];
         _downloadedBytes = offset;
         await _writer.allocate(_filePath!, _totalBytes);
-        await _startSegmented(segments);
+        await _startSegmented(segments, runId);
         return;
       }
     }
@@ -332,6 +356,11 @@ class DownloadTask {
     _connection = connection;
     _downloadedBytes = offset;
     await _persistSingleStream();
+    if (_stale(runId)) {
+      await connection.close();
+      _connection = null;
+      return;
+    }
 
     // Write at the verified offset (the file may contain an unverified tail
     // beyond it, which gets overwritten), or truncate for a fresh start.
@@ -354,10 +383,11 @@ class DownloadTask {
       ..reset()
       ..start();
 
-    _subscription = connection.byteStream.listen(
-      _onChunk,
-      onDone: _onDone,
-      onError: _onStreamError,
+    _subscription = guardStall(connection.byteStream, stallTimeout).listen(
+      (chunk) => _onChunk(chunk, runId),
+      onDone: () => _onDone(runId),
+      onError: (Object error, StackTrace stackTrace) =>
+          _onStreamError(runId, error, stackTrace),
       cancelOnError: true,
     );
   }
@@ -366,7 +396,7 @@ class DownloadTask {
 
   /// Spawns one [SegmentDownloader] per incomplete segment; they share the
   /// pre-allocated file, each writing at its own offset.
-  Future<void> _startSegmented(List<Segment> segments) async {
+  Future<void> _startSegmented(List<Segment> segments, int runId) async {
     _segments = segments;
     _downloadedBytes = segments.fold(0, (sum, s) => sum + s.downloaded);
     await _persistSegments(); // crash-safe before any byte is written
@@ -384,14 +414,14 @@ class DownloadTask {
       ..reset()
       ..start();
 
-    unawaited(_superviseSegments(segments));
+    unawaited(_superviseSegments(segments, runId));
   }
 
   /// Runs segment downloads in rounds. On HTTP 429 ("Too Many Requests") the
   /// number of parallel connections is halved and the round retried after a
   /// cooldown — IDM-style adaptation to per-IP connection limits — until a
   /// single connection also fails.
-  Future<void> _superviseSegments(List<Segment> segments) async {
+  Future<void> _superviseSegments(List<Segment> segments, int runId) async {
     while (true) {
       final pending =
           [for (final s in segments) if (!s.isComplete) s];
@@ -405,20 +435,20 @@ class DownloadTask {
           : _concurrencyCap!;
 
       try {
-        await _runPool(downloaders, cap);
+        await _runPool(downloaders, cap, runId);
       } catch (error, stackTrace) {
         for (final downloader in downloaders) {
           await downloader.stop();
         }
         _segmentDownloaders = null;
-        if (_disposed || !status.isActive) return;
+        if (_stale(runId)) return;
         await _persistSegments();
 
         if (error is ServerException && error.statusCode == 429 && cap > 1) {
           // The server limits connections per IP — halve and try again.
           _concurrencyCap = cap > 2 ? cap ~/ 2 : 1;
           await Future<void>.delayed(error.retryAfter ?? _rateLimitCooldown);
-          if (_disposed || !status.isActive) return;
+          if (_stale(runId)) return;
           continue;
         }
         await _fail(error, stackTrace);
@@ -428,7 +458,7 @@ class DownloadTask {
       break;
     }
 
-    if (_disposed || !status.isActive) return;
+    if (_stale(runId)) return;
     // Stopped via pause/cancel — runs return normally without completing.
     final complete = _segments?.every((s) => s.isComplete) ?? false;
     if (!complete) return;
@@ -439,13 +469,14 @@ class DownloadTask {
 
   /// Runs the downloaders with at most [cap] active at once, ramping the
   /// workers up with [connectionStagger] between starts.
-  Future<void> _runPool(List<SegmentDownloader> downloaders, int cap) async {
+  Future<void> _runPool(
+      List<SegmentDownloader> downloaders, int cap, int runId) async {
     var next = 0;
     Future<void> worker(int index) async {
       if (index > 0) {
         await Future<void>.delayed(connectionStagger * index);
       }
-      while (!_disposed && status.isActive) {
+      while (!_stale(runId)) {
         final i = next++;
         if (i >= downloaders.length) return;
         await downloaders[i].run();
@@ -468,6 +499,9 @@ class DownloadTask {
         throttle: _throttle, // shared — caps the TOTAL speed
         trackIntegrity: verifyOnResume,
         onChunk: _onSegmentChunk,
+        connectivity: _connectivity,
+        waitForConnection: waitForConnection,
+        stallTimeout: stallTimeout,
       );
 
   void _onSegmentChunk(List<int> chunk) {
@@ -476,7 +510,7 @@ class DownloadTask {
       _persistWatch
         ..reset()
         ..start();
-      unawaited(_persistSegments());
+      _persistInBackground(_persistSegments);
     }
   }
 
@@ -490,6 +524,7 @@ class DownloadTask {
       filePath: path,
       totalBytes: _totalBytes,
       createdAt: _createdAt!,
+      id: _request.id,
       segments: [for (final segment in segments) segment.toProgress()],
     ));
   }
@@ -509,6 +544,10 @@ class DownloadTask {
       {bool verify = false}) async {
     final record = await _repository.find(_request.url);
     if (record == null) return (offset: 0, segments: null);
+    // Records are keyed by URL. One saved for a different destination belongs
+    // to another download of the same URL — never resume (or "complete") it
+    // into this task's directory; this task starts fresh instead.
+    if (!_isSameDestination(record.filePath)) return (offset: 0, segments: null);
     _createdAt = record.createdAt;
 
     final existingLength = await _writer.lengthOf(record.filePath);
@@ -549,6 +588,17 @@ class DownloadTask {
     await _writer.delete(record.filePath);
     _streamCrc = 0;
     return (offset: 0, segments: null);
+  }
+
+  bool _isSameDestination(String recordPath) {
+    if (p.canonicalize(p.dirname(recordPath)) !=
+        p.canonicalize(_request.directory)) {
+      return false;
+    }
+    final wanted = _request.fileName;
+    if (wanted == null) return true;
+    final base = p.basename(recordPath);
+    return base == wanted || p.basenameWithoutExtension(base) == wanted;
   }
 
   /// Re-checks each segment's on-disk bytes against its stored CRC-32 and
@@ -592,21 +642,24 @@ class DownloadTask {
       filePath: path,
       totalBytes: _totalBytes,
       createdAt: _createdAt!,
+      id: _request.id,
       downloadedBytes: _downloadedBytes,
       crc32: _streamCrc,
     ));
   }
 
-  Future<DownloadConnection> _openWithRetry(int offset) async {
+  Future<DownloadConnection> _openWithRetry(int offset, int runId) async {
     var attempt = 0;
     while (true) {
       try {
         return await _client.open(_request, startByte: offset);
       } catch (error) {
+        if (_stale(runId)) throw const _SupersededRun();
         attempt++;
         final delay = _retryPolicy.delayBeforeRetry(attempt, error);
         if (delay == null) rethrow;
         await Future<void>.delayed(delay);
+        if (_stale(runId)) throw const _SupersededRun();
       }
     }
   }
@@ -614,12 +667,16 @@ class DownloadTask {
   /// Name priority: caller's choice → server suggestion
   /// (`Content-Disposition`) → last URL path segment → timestamp.
   String _resolveFilePath(DownloadConnection connection) {
+    // Names that come from the network are sanitized: a server must not be
+    // able to write outside the download directory (`../../x`).
     var name = _request.fileName ??
-        connection.suggestedFileName ??
+        safeFileName(connection.suggestedFileName) ??
         _fileNameFromUrl() ??
         DateTime.now().millisecondsSinceEpoch.toString();
     final extension = connection.fileExtension;
-    if (extension != null && p.extension(name).isEmpty) {
+    if (extension != null &&
+        RegExp(r'^[A-Za-z0-9.+_-]+$').hasMatch(extension) &&
+        p.extension(name).isEmpty) {
       name = '$name.$extension';
     }
     return p.join(_request.directory, name);
@@ -628,8 +685,7 @@ class DownloadTask {
   String? _fileNameFromUrl() {
     final segments = Uri.tryParse(_request.url)?.pathSegments;
     if (segments == null || segments.isEmpty) return null;
-    final name = segments.last.trim();
-    return name.isEmpty ? null : name;
+    return safeFileName(segments.last);
   }
 
   /// Shared progress bookkeeping for both download modes.
@@ -650,26 +706,50 @@ class DownloadTask {
     }
   }
 
-  void _onChunk(List<int> chunk) {
-    _writer.write(chunk);
+  void _onChunk(List<int> chunk, int runId) {
+    if (_runId != runId) return;
+    try {
+      _writer.write(chunk);
+    } on Object catch (error, stackTrace) {
+      // Disk full / permission lost: stop now and report it. (An exception
+      // escaping a stream callback would only reach the zone handler and
+      // leave the task "downloading" forever.)
+      _runId++;
+      unawaited(_fail(FileWriteException(cause: error), stackTrace));
+      return;
+    }
     if (verifyOnResume) _streamCrc = crc32Update(_streamCrc, chunk);
     _recordProgress(chunk);
     if (_persistWatch.elapsed >= _statePersistInterval) {
       _persistWatch
         ..reset()
         ..start();
-      unawaited(_persistSingleStream());
+      _persistInBackground(_persistSingleStream);
     }
     final delay = _throttle.consume(chunk.length);
     if (delay != null) _subscription?.pause(Future<void>.delayed(delay));
   }
 
-  Future<void> _onDone() async {
+  Future<void> _onDone(int runId) async {
+    if (_runId != runId) return;
+    if (_totalBytes > 0 && _downloadedBytes < _totalBytes) {
+      // The stream ended early without an error (some transports do that):
+      // that is a dropped connection, not a finished download.
+      await _onStreamError(runId, const ConnectionLostException(), StackTrace.current);
+      return;
+    }
     await _closeIO();
     await _complete();
   }
 
+  /// Fire-and-forget persistence that can never raise an unhandled error.
+  void _persistInBackground(Future<void> Function() persist) {
+    unawaited(persist().then<void>((_) {}, onError: (Object _) {}));
+  }
+
   Future<void> _complete() async {
+    // Unknown size (chunked response): what arrived is the total.
+    if (_totalBytes <= 0) _totalBytes = _downloadedBytes;
     _emit(_progress.copyWith(
       status: DownloadStatus.completed,
       downloadedBytes: _downloadedBytes,
@@ -679,7 +759,9 @@ class DownloadTask {
     await _interceptors.notifyComplete(this);
   }
 
-  Future<void> _onStreamError(Object error, StackTrace stackTrace) async {
+  Future<void> _onStreamError(
+      int runId, Object error, StackTrace stackTrace) async {
+    if (_runId != runId) return;
     await _closeIO();
     if (_disposed) return;
 
@@ -688,12 +770,14 @@ class DownloadTask {
     final delay = _retryPolicy.delayBeforeRetry(++_retryAttempt, error);
     if (delay != null) {
       await Future<void>.delayed(delay);
-      if (_disposed || !status.isActive) return;
+      if (_stale(runId)) return;
       try {
-        await _run();
+        await _run(runId);
+        return;
+      } on _SupersededRun {
         return;
       } catch (runError, runStackTrace) {
-        await _fail(runError, runStackTrace);
+        if (_runId == runId) await _fail(runError, runStackTrace);
         return;
       }
     }
@@ -701,7 +785,12 @@ class DownloadTask {
   }
 
   Future<void> _fail(Object error, StackTrace stackTrace) async {
-    await _closeIO();
+    try {
+      await _closeIO();
+    } on Object {
+      // Releasing resources failed too (e.g. the disk is full) — still
+      // report the original error.
+    }
     _emit(_progress.copyWith(
       status: DownloadStatus.failed,
       bytesPerSecond: null,
@@ -736,4 +825,9 @@ class DownloadTask {
   void _ensureNotDisposed() {
     if (_disposed) throw const DisposedTaskException();
   }
+}
+
+/// Thrown inside a superseded run so it unwinds without reporting a failure.
+class _SupersededRun implements Exception {
+  const _SupersededRun();
 }

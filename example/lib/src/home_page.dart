@@ -1,17 +1,20 @@
-import 'package:flutter/material.dart';
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'speed_options.dart';
 import 'theme.dart';
 import 'widgets/add_url_field.dart';
 import 'widgets/download_card.dart';
+import 'upload_page.dart';
 
 /// Main screen: URL field on top, the list of downloads below, a global
 /// speed limit control in the header. Per-card controls handle
 /// pause/continue, retry, per-download speed and removal.
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, required this.uploadManager});
+
+  final UploadManager uploadManager;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -58,26 +61,32 @@ class _HomePageState extends State<HomePage> {
       _showMessage('Please enter a valid http(s) link.');
       return;
     }
-    if (_tasks.any((task) => task.request.url == url)) {
+    if (_manager.taskById(url) != null) {
       _showMessage('This link is already in the list.');
       return;
     }
 
     final directory =
-        await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-    final task = await _manager.createDownload(
+        await getDownloadsDirectory() ??
+        await getApplicationDocumentsDirectory();
+    if (!mounted || _manager.taskById(url) != null) return;
+    await _manager.createDownload(
       url: url,
       directory: directory.path,
+      id: url,
       speedLimit: _globalSpeed.bytesPerSecond, // null = max speed
     );
+    final task = _manager.taskById(url);
+    if (!mounted || task == null) return;
     setState(() => _tasks.insert(0, task));
     await task.start();
   }
 
   Future<void> _removeTask(DownloadTask task) async {
     if (!task.status.isFinished) await task.cancel();
-    setState(() => _tasks.remove(task));
     await _manager.remove(task);
+    if (!mounted) return;
+    setState(() => _tasks.remove(task));
   }
 
   void _applyGlobalSpeed(SpeedOption option) {
@@ -153,6 +162,16 @@ class _HomePageState extends State<HomePage> {
             style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
           ),
         ),
+        IconButton.filledTonal(
+          tooltip: 'Test tus uploads',
+          onPressed: () => Navigator.of(context).push(
+            MaterialPageRoute<void>(
+              builder: (_) => TusUploadPage(manager: widget.uploadManager),
+            ),
+          ),
+          icon: const Icon(Icons.cloud_upload_outlined),
+        ),
+        const SizedBox(width: 8),
         // Global speed limit — "Max speed" unless the user picks a cap.
         PopupMenuButton<SpeedOption>(
           tooltip: 'Speed limit for all downloads',
@@ -164,8 +183,11 @@ class _HomePageState extends State<HomePage> {
                 child: Row(
                   children: [
                     if (option.label == _globalSpeed.label)
-                      const Icon(Icons.check_rounded,
-                          size: 16, color: AppColors.accent)
+                      const Icon(
+                        Icons.check_rounded,
+                        size: 16,
+                        color: AppColors.accent,
+                      )
                     else
                       const SizedBox(width: 16),
                     const SizedBox(width: 8),
@@ -183,16 +205,23 @@ class _HomePageState extends State<HomePage> {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(Icons.speed_rounded,
-                    size: 18, color: AppColors.textSecondary),
+                const Icon(
+                  Icons.speed_rounded,
+                  size: 18,
+                  color: AppColors.textSecondary,
+                ),
                 const SizedBox(width: 6),
                 Text(
                   _globalSpeed.label,
                   style: const TextStyle(
-                      color: AppColors.textSecondary, fontSize: 13),
+                    color: AppColors.textSecondary,
+                    fontSize: 13,
+                  ),
                 ),
-                const Icon(Icons.arrow_drop_down_rounded,
-                    color: AppColors.textSecondary),
+                const Icon(
+                  Icons.arrow_drop_down_rounded,
+                  color: AppColors.textSecondary,
+                ),
               ],
             ),
           ),
@@ -218,8 +247,11 @@ class _EmptyState extends StatelessWidget {
               color: AppColors.surface,
               borderRadius: BorderRadius.circular(20),
             ),
-            child: const Icon(Icons.cloud_download_rounded,
-                size: 34, color: AppColors.textSecondary),
+            child: const Icon(
+              Icons.cloud_download_rounded,
+              size: 34,
+              color: AppColors.textSecondary,
+            ),
           ),
           const SizedBox(height: 16),
           const Text(

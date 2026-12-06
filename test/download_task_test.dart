@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 import 'fakes.dart';
 
@@ -445,6 +445,112 @@ void main() {
     expect(manager.tasks, isEmpty);
     expect(task.start, throwsA(isA<DisposedTaskException>()));
   });
+
+  group('taskById', () {
+    test('finds tasks by String, int, or custom Object id', () async {
+      final manager = managerWith(FakeDownloadClient(bytes(10)));
+      const objectId = _DownloadKey('episode', 42);
+
+      final t1 = await manager.createDownload(
+        url: 'https://example.com/a',
+        directory: tempDir.path,
+        id: 'doc-1',
+      );
+      final t2 = await manager.createDownload(
+        url: 'https://example.com/b',
+        directory: tempDir.path,
+        id: 99,
+      );
+      final t3 = await manager.createDownload(
+        url: 'https://example.com/c',
+        directory: tempDir.path,
+        id: objectId,
+      );
+
+      expect(t1.id, 'doc-1');
+      expect(t2.id, 99);
+      expect(t3.id, objectId);
+      expect(manager.taskById('doc-1'), same(t1));
+      expect(manager.taskById(99), same(t2));
+      expect(manager.taskById(const _DownloadKey('episode', 42)), same(t3));
+      expect(manager.taskById('missing'), isNull);
+
+      await manager.remove(t2);
+      expect(manager.taskById(99), isNull);
+    });
+
+    test('falls back to url when id is omitted', () async {
+      final manager = managerWith(FakeDownloadClient(bytes(10)));
+      const url = 'https://example.com/default-id';
+      final task = await manager.createDownload(
+        url: url,
+        directory: tempDir.path,
+      );
+
+      expect(task.id, url);
+      expect(manager.taskById(url), same(task));
+    });
+
+    test('rejects duplicate explicit id until the task is removed', () async {
+      final manager = managerWith(FakeDownloadClient(bytes(10)));
+      final first = await manager.createDownload(
+        url: 'https://example.com/one',
+        directory: tempDir.path,
+        id: 'shared-id',
+      );
+
+      await expectLater(
+        manager.createDownload(
+          url: 'https://example.com/two',
+          directory: tempDir.path,
+          id: 'shared-id',
+        ),
+        throwsArgumentError,
+      );
+
+      await manager.remove(first);
+      final replacement = await manager.createDownload(
+        url: 'https://example.com/two',
+        directory: tempDir.path,
+        id: 'shared-id',
+      );
+      expect(manager.taskById('shared-id'), same(replacement));
+    });
+
+    test('restores persisted task id across sessions', () async {
+      final content = bytes(512);
+      final manager1 = managerWith(FakeDownloadClient(content));
+      final task1 = await manager1.createDownload(
+        url: 'https://example.com/persisted',
+        directory: tempDir.path,
+        id: 'persisted-42',
+        fileName: 'persisted_id',
+      );
+      await task1.start();
+      await waitForFinish(task1);
+      await manager1.dispose();
+
+      final manager2 = managerWith(FakeDownloadClient(content));
+      final restored = await manager2.restorePersistedDownloads();
+      expect(restored, hasLength(1));
+      expect(manager2.taskById('persisted-42'), same(restored.single));
+      expect(restored.single.id, 'persisted-42');
+    });
+  });
+}
+
+class _DownloadKey {
+  const _DownloadKey(this.kind, this.number);
+
+  final String kind;
+  final int number;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _DownloadKey && other.kind == kind && other.number == number;
+
+  @override
+  int get hashCode => Object.hash(kind, number);
 }
 
 class _OfflineChecker extends ConnectivityChecker {

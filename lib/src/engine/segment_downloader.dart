@@ -3,8 +3,10 @@ import 'dart:async';
 import '../core/download_request.dart';
 import '../core/exceptions.dart';
 import '../io/file_writer.dart';
+import '../network/connectivity_checker.dart';
 import '../network/download_client.dart';
 import '../network/retry_policy.dart';
+import '../network/stall_guard.dart';
 import '../utils/crc32.dart';
 import 'bandwidth_throttle.dart';
 import 'segment.dart';
@@ -18,21 +20,18 @@ import 'segment.dart';
 class SegmentDownloader {
   SegmentDownloader({
     required this.segment,
-    required DownloadRequest request,
-    required String filePath,
-    required DownloadClient client,
-    required DownloadFileWriter writer,
-    required RetryPolicy retryPolicy,
-    required BandwidthThrottle throttle,
-    required void Function(List<int> chunk) onChunk,
+    required this._request,
+    required this._filePath,
+    required this._client,
+    required this._writer,
+    required this._retryPolicy,
+    required this._throttle,
+    required this._onChunk,
+    this._connectivity,
+    this._waitForConnection = false,
+    this._stallTimeout,
     this.trackIntegrity = true,
-  })  : _request = request,
-        _filePath = filePath,
-        _client = client,
-        _writer = writer,
-        _retryPolicy = retryPolicy,
-        _throttle = throttle,
-        _onChunk = onChunk;
+  });
 
   /// The range this downloader is responsible for (shared, mutable state —
   /// the task reads aggregate progress from it).
@@ -52,6 +51,9 @@ class SegmentDownloader {
   /// download's total speed — not each connection separately.
   final BandwidthThrottle _throttle;
   final void Function(List<int> chunk) _onChunk;
+  final ConnectivityChecker? _connectivity;
+  final bool _waitForConnection;
+  final Duration? _stallTimeout;
 
   DownloadConnection? _connection;
   StreamSubscription<List<int>>? _subscription;
@@ -121,6 +123,20 @@ class SegmentDownloader {
       } catch (error) {
         await _release();
         if (_stopped) return;
+        // Disk full / read-only: retrying cannot help.
+        if (error is FileWriteException) rethrow;
+        // Offline and asked to wait: don't burn the retry budget — wait for
+        // the network, then continue this segment where it stopped.
+        final connectivity = _connectivity;
+        if (_waitForConnection &&
+            connectivity != null &&
+            !await connectivity.hasConnection()) {
+          while (!_stopped && !await connectivity.hasConnection()) {
+            await _interruptibleDelay(const Duration(seconds: 2));
+          }
+          attempt = 0;
+          continue;
+        }
         if (segment.downloaded > downloadedBefore) attempt = 0;
         attempt++;
         final delay = _retryPolicy.delayBeforeRetry(attempt, error);
@@ -132,14 +148,21 @@ class SegmentDownloader {
 
   Future<void> _consume(DownloadConnection connection) {
     final done = _streamDone = Completer<void>();
-    _subscription = connection.byteStream.listen(
+    _subscription = guardStall(connection.byteStream, _stallTimeout).listen(
       (chunk) {
         if (_stopped || segment.isComplete) return;
         var data = chunk;
         // Clamp: a non-compliant server may send more than the range.
         final remaining = segment.length - segment.downloaded;
         if (data.length > remaining) data = data.sublist(0, remaining);
-        _writer.write(data);
+        try {
+          _writer.write(data);
+        } on Object catch (error, stackTrace) {
+          if (!done.isCompleted) {
+            done.completeError(FileWriteException(cause: error), stackTrace);
+          }
+          return;
+        }
         segment.downloaded += data.length;
         if (trackIntegrity) segment.crc = crc32Update(segment.crc, data);
         _onChunk(data);

@@ -4,7 +4,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 /// Wraps the real HTTP client to record every connection it opens.
 class CountingClient extends DownloadClient {

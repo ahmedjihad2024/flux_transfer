@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 void main() {
   group('BandwidthThrottle', () {

@@ -30,8 +30,8 @@ class NoConnectionException extends NiceDownloaderException {
 
 /// The server answered with a non-success status code.
 class ServerException extends NiceDownloaderException {
-  const ServerException(this.statusCode, {this.retryAfter, Object? cause})
-      : super('Server responded with status code $statusCode.', cause: cause);
+  const ServerException(this.statusCode, {this.retryAfter, super.cause})
+      : super('Server responded with status code $statusCode.');
 
   /// The HTTP status code returned by the server.
   final int statusCode;
@@ -64,4 +64,24 @@ class RangeNotSupportedException extends NiceDownloaderException {
 class ConnectionLostException extends NiceDownloaderException {
   const ConnectionLostException()
       : super('Connection closed before all bytes were received.');
+}
+
+/// Writing downloaded bytes to disk failed (disk full, permission, …).
+/// Never retried — the same write would fail again.
+class FileWriteException extends NiceDownloaderException {
+  const FileWriteException({super.cause})
+      : super('Writing the downloaded data to disk failed '
+            '(is the disk full or the folder read-only?).');
+}
+
+/// The connection stayed open but no data arrived within
+/// `DownloadConfig.stallTimeout`.
+class StalledConnectionException extends NiceDownloaderException {
+  const StalledConnectionException()
+      : super('No data received for too long; the connection is stalled.');
+}
+
+/// The local file of an upload is missing or cannot be read.
+class UploadSourceException extends NiceDownloaderException {
+  const UploadSourceException(super.message, {super.cause});
 }

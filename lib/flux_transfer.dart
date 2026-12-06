@@ -1,11 +1,10 @@
-/// A clean, extensible file downloader for Flutter.
+/// A cross-platform file transfer library for Flutter.
 ///
-/// Features pause / resume / cancel, resume-after-restart persistence,
-/// pluggable retry policies and an interceptor pipeline that lets you hook
-/// into every step of a download's lifecycle.
+/// Includes parallel downloads and resumable tus uploads, with progress,
+/// pause/resume, cancellation, retries, and persisted task state.
 ///
-/// Entry point: [DownloadManager].
-library nice_downloader;
+/// Entry points: [DownloadManager] and [UploadManager].
+library;
 
 // Core models
 export 'src/core/download_progress.dart';
@@ -20,8 +19,7 @@ export 'src/engine/segment.dart';
 export 'src/engine/segment_planner.dart';
 
 // Interceptors
-export 'src/interceptors/download_interceptor.dart'
-    show DownloadInterceptor;
+export 'src/interceptors/download_interceptor.dart' show DownloadInterceptor;
 export 'src/interceptors/logging_interceptor.dart';
 
 // IO
@@ -45,3 +43,18 @@ export 'src/storage/in_memory_download_repository.dart';
 
 // Utilities
 export 'src/utils/byte_format.dart';
+
+// Uploads
+export 'src/upload/hive_upload_repository.dart';
+export 'src/upload/tus_upload_protocol.dart';
+export 'src/upload/upload_client.dart';
+export 'src/upload/upload_manager.dart';
+export 'src/upload/upload_progress.dart';
+export 'src/upload/upload_protocol.dart';
+export 'src/upload/upload_record.dart';
+export 'src/upload/upload_repository.dart';
+export 'src/upload/upload_request.dart';
+export 'src/upload/upload_session.dart'
+    show UploadSession, UploadStoppedException, ensureSuccess;
+export 'src/upload/upload_status.dart';
+export 'src/upload/upload_task.dart';

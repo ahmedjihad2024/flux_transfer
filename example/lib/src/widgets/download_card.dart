@@ -1,5 +1,5 @@
-import 'package:flutter/material.dart';
-import 'package:nice_downloader/nice_downloader.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flux_transfer/flux_transfer.dart';
 
 import '../speed_options.dart';
 import '../theme.dart';

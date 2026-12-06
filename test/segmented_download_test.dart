@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_ce/hive.dart';
-import 'package:nice_downloader/nice_downloader.dart';
-import 'package:nice_downloader/src/storage/download_record.dart'
+import 'package:flux_transfer/flux_transfer.dart';
+import 'package:flux_transfer/src/storage/download_record.dart'
     show DownloadRecordAdapter, downloadRecordTypeId;
 
 import 'fakes.dart';
@@ -356,20 +356,23 @@ void main() {
       expect(await File(task.filePath!).readAsBytes(), content);
     });
 
-    test('Hive adapter round-trips records with and without segments',
+    test('Hive adapter round-trips records with and without segments and ids',
         () async {
       Hive.init(tempDir.path);
       if (!Hive.isAdapterRegistered(downloadRecordTypeId)) {
         Hive.registerAdapter(DownloadRecordAdapter());
       }
-      final box = await Hive.openBox<DownloadRecord>('adapter_test');
-      addTearDown(() => box.deleteFromDisk());
+      var box = await Hive.openBox<DownloadRecord>('adapter_test');
+      addTearDown(() async {
+        if (box.isOpen) await box.deleteFromDisk();
+      });
 
       final segmented = DownloadRecord(
         url: 'https://example.com/segmented',
         filePath: 'C:/downloads/file.bin',
         totalBytes: 1000,
         createdAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+        id: 'seg-id',
         segments: const [
           SegmentProgress(start: 0, end: 499, downloaded: 500, crc32: 0xCAFE),
           SegmentProgress(start: 500, end: 999, downloaded: 100),
@@ -380,23 +383,39 @@ void main() {
         filePath: 'C:/downloads/other.bin',
         totalBytes: 42,
         createdAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+        id: 77,
         downloadedBytes: 17,
         crc32: 0xBEEF,
       );
+      final customObjectId = DownloadRecord(
+        url: 'https://example.com/custom',
+        filePath: 'C:/downloads/custom.bin',
+        totalBytes: 10,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+        id: Object(),
+      );
       await box.put(segmented.url, segmented);
       await box.put(singleStream.url, singleStream);
-      await box.flush();
+      await box.put(customObjectId.url, customObjectId);
+      await box.close();
+
+      // Reopen from disk so DownloadRecordAdapter.read executes.
+      box = await Hive.openBox<DownloadRecord>('adapter_test');
 
       final readSegmented = box.get(segmented.url)!;
       expect(readSegmented.totalBytes, 1000);
+      expect(readSegmented.id, 'seg-id');
       expect(readSegmented.segments, hasLength(2));
       expect(readSegmented.segments![0].downloaded, 500);
       expect(readSegmented.segments![0].crc32, 0xCAFE);
       expect(readSegmented.segments![1].start, 500);
       final readSingle = box.get(singleStream.url)!;
       expect(readSingle.segments, isNull);
+      expect(readSingle.id, 77);
       expect(readSingle.downloadedBytes, 17);
       expect(readSingle.crc32, 0xBEEF);
+      final readCustom = box.get(customObjectId.url)!;
+      expect(readCustom.id, isNull);
     });
   });
 }

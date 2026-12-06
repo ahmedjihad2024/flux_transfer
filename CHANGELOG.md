@@ -1,3 +1,28 @@
+## 1.4.0
+
+### Added
+* **Uploads** — `UploadManager` / `UploadTask` mirror the download API: `progressStream` (`UploadProgress` with percent, speed, server response), `start` / `pause` / `resume` / `cancel`, `speedLimit`, retries, `waitForConnection`.
+* Protocols: `MultipartUploadProtocol` (default), `RawUploadProtocol` (pre-signed URLs) and the resumable **`TusUploadProtocol`** (tus 1.0.0): pause / network loss / app restart continue from the server's byte count. `UploadTask.canResume` tells whether pause keeps progress.
+* `UploadManager.restorePersistedUploads()`; state is stored as JSON in Hive (`HiveUploadRepository`, no type adapter / type id needed) or `InMemoryUploadRepository`. A file that changed locally is never glued onto an old partial upload.
+* Custom transports via `UploadClient`; custom APIs via `UploadProtocol`.
+* `DownloadConfig.stallTimeout` (30 s default) — a connection that stays open but silent is retried.
+* `FileWriteException`, `StalledConnectionException`, `UploadSourceException`.
+
+### Fixed (downloads)
+* **Disk full / write errors** no longer leave the task "downloading" forever or finish as *completed* with a truncated file — the task fails with `FileWriteException` (and does not retry).
+* **pause() then start() while still connecting** could run two transfers into the same file (corrupt output); a run is now invalidated by every start / pause / cancel.
+* **Path traversal**: a server-supplied `Content-Disposition` or URL name like `../../x` can no longer write outside the download directory.
+* `cancelAll()` / `cancel()` no longer delete **completed** files (`cancel(deleteFile: true)` still does, explicitly).
+* A stream that ends early *without* an error is treated as a dropped connection (retried/resumed) instead of "completed".
+* Unknown `Content-Length`: a completed download reports its real size (was `0 %`).
+* Segmented downloads honor `waitForConnection` and wait out outages longer than the retry budget (single-stream already did).
+* Requesting the same URL for a different folder no longer "completes" instantly with the other folder's file.
+* Errors from background state persistence can no longer surface as unhandled exceptions.
+
+### Performance
+* CRC-32 is ~4× faster (slicing-by-8) — it runs on every byte when `verifyOnResume` is on.
+* `connectionStagger` default 200 ms → 50 ms: the 8th connection used to start 1.4 s late, which made fast downloads up to 2× slower.
+
 ## 1.3.1
 
 * Rewrote the README as a friendly step-by-step usage guide.

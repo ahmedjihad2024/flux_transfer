@@ -37,7 +37,8 @@ class DownloadConfig {
     this.waitForConnection = false,
     this.verifyOnResume = true,
     this.progressInterval = const Duration(milliseconds: 100),
-    this.connectionStagger = const Duration(milliseconds: 200),
+    this.connectionStagger = const Duration(milliseconds: 50),
+    this.stallTimeout = const Duration(seconds: 30),
   });
 
   /// Inspect / modify every step of every download, in order.
@@ -87,4 +88,9 @@ class DownloadConfig {
   /// Ramp between opening consecutive segment connections — avoids tripping
   /// per-IP rate limiters by bursting all connections in the same instant.
   final Duration connectionStagger;
+
+  /// A connection that stays open without delivering any data for this long
+  /// is treated as dead and retried per [retryPolicy] (a Wi-Fi that dropped
+  /// silently never reports an error by itself). `null` disables the check.
+  final Duration? stallTimeout;
 }

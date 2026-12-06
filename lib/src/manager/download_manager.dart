@@ -1,6 +1,7 @@
 import 'package:path/path.dart' as p;
 
 import '../core/download_request.dart';
+import '../core/download_status.dart';
 import '../engine/download_task.dart';
 import '../interceptors/download_interceptor.dart';
 import '../storage/download_record.dart';
@@ -35,7 +36,23 @@ class DownloadManager {
   /// The tasks created by this manager (read-only view).
   List<DownloadTask> get tasks => List.unmodifiable(_tasks);
 
+  /// Returns the managed task matching [id], or `null` when none exists.
+  ///
+  /// Matches either the `id` passed to [createDownload] or — for tasks created
+  /// without an explicit `id` — the download's URL.
+  DownloadTask? taskById(Object id) {
+    for (final task in _tasks) {
+      if (task.id == id) return task;
+    }
+    return null;
+  }
+
   /// Creates a new [DownloadTask].
+  ///
+  /// Pass an optional [id] (any `Object`, e.g. a `String`, `int`, or custom key
+  /// with value equality) to retrieve the task later via [taskById]. When
+  /// omitted, [DownloadTask.id] defaults to [url]. Throws [ArgumentError] if a
+  /// task with the same explicit [id] is already managed by this instance.
   ///
   /// The request first flows through every interceptor's
   /// [DownloadInterceptor.onCreate], which may rewrite it. The task is *not*
@@ -44,17 +61,28 @@ class DownloadManager {
   Future<DownloadTask> createDownload({
     required String url,
     required String directory,
+    Object? id,
     String? fileName,
     Map<String, String> headers = const {},
     int? speedLimit,
     bool startImmediately = false,
   }) async {
+    if (id != null && taskById(id) != null) {
+      throw ArgumentError.value(
+          id, 'id', 'A task with this id is already managed.');
+    }
+
     final request = await _interceptors.proceedCreate(DownloadRequest(
       url: url,
       directory: directory,
+      id: id,
       fileName: fileName,
       headers: headers,
     ));
+    if (request.id != null && taskById(request.id!) != null) {
+      throw ArgumentError.value(
+          request.id, 'id', 'A task with this id is already managed.');
+    }
 
     final task = DownloadTask(
       request: request,
@@ -68,6 +96,7 @@ class DownloadManager {
       speedLimit: speedLimit ?? _config.speedLimit,
       verifyOnResume: _config.verifyOnResume,
       connectionStagger: _config.connectionStagger,
+      stallTimeout: _config.stallTimeout,
       waitForConnection: _config.waitForConnection,
       progressInterval: _config.progressInterval,
     );
@@ -95,10 +124,15 @@ class DownloadManager {
     final records = await _repository.findAll();
     final restored = <DownloadTask>[];
     for (final record in records) {
-      if (_tasks.any((task) => task.request.url == record.url)) continue;
+      if (_tasks.any((task) =>
+          task.request.url == record.url ||
+          (record.id != null && task.id == record.id))) {
+        continue;
+      }
       final task = await createDownload(
         url: record.url,
         directory: p.dirname(record.filePath),
+        id: record.id,
       );
       await task.restoreState();
       restored.add(task);
@@ -116,7 +150,12 @@ class DownloadManager {
 
   /// Cancels every task.
   Future<void> cancelAll({bool deleteFiles = true}) =>
-      Future.wait(_tasks.map((task) => task.cancel(deleteFile: deleteFiles)));
+      Future.wait([
+        for (final task in _tasks)
+          // A finished download is not "in progress" — leave it (and its file).
+          if (task.status != DownloadStatus.completed)
+            task.cancel(deleteFile: deleteFiles),
+      ]);
 
   /// Removes [task] from this manager and disposes it.
   Future<bool> remove(DownloadTask task) async {

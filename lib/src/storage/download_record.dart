@@ -45,6 +45,7 @@ class DownloadRecord {
     required this.filePath,
     required this.totalBytes,
     required this.createdAt,
+    this.id,
     this.downloadedBytes = 0,
     this.crc32 = 0,
     this.segments,
@@ -62,6 +63,10 @@ class DownloadRecord {
   /// When the download was first created.
   final DateTime createdAt;
 
+  /// Optional caller-supplied task identifier (`String`, `int`, `double`, or
+  /// `bool` are persisted across restarts).
+  final Object? id;
+
   /// Verified progress of a single-stream download. `0` for legacy records
   /// (progress is then inferred from the file length, unverified).
   final int downloadedBytes;
@@ -77,6 +82,7 @@ class DownloadRecord {
   @override
   String toString() =>
       'DownloadRecord(url: $url, filePath: $filePath, totalBytes: $totalBytes'
+      '${id != null ? ', id: $id' : ''}'
       '${segments != null ? ', segments: ${segments!.length}' : ''})';
 }
 
@@ -88,8 +94,14 @@ class DownloadRecord {
 /// * v2: v1 + segmentCount (-1 = none) + 3 ints per segment
 /// * v3: v1 + marker (-2) + downloadedBytes + crc32
 ///       + segmentCount (-1 = none) + 4 ints per segment
+/// * v4: v3 + optional tagged id (when persisted)
 class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
   static const int _v3Marker = -2;
+  static const int _idAbsent = 0;
+  static const int _idString = 1;
+  static const int _idInt = 2;
+  static const int _idDouble = 3;
+  static const int _idBool = 4;
 
   @override
   int get typeId => downloadRecordTypeId;
@@ -104,6 +116,7 @@ class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
     var downloadedBytes = 0;
     var crc32 = 0;
     List<SegmentProgress>? segments;
+    Object? id;
 
     if (reader.availableBytes > 0) {
       final first = reader.readInt();
@@ -111,6 +124,9 @@ class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
         downloadedBytes = reader.readInt();
         crc32 = reader.readInt();
         segments = _readSegments(reader, reader.readInt(), withCrc: true);
+        if (reader.availableBytes > 0) {
+          id = _readId(reader);
+        }
       } else {
         // v2: `first` is the segment count; no checksums were stored.
         segments = _readSegments(reader, first, withCrc: false);
@@ -122,6 +138,7 @@ class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
       filePath: filePath,
       totalBytes: totalBytes,
       createdAt: createdAt,
+      id: id,
       downloadedBytes: downloadedBytes,
       crc32: crc32,
       segments: segments,
@@ -140,6 +157,37 @@ class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
           crc32: withCrc ? reader.readInt() : unknownCrc32,
         ),
     ];
+  }
+
+  Object? _readId(BinaryReader reader) => switch (reader.readByte()) {
+        _idString => reader.readString(),
+        _idInt => reader.readInt(),
+        _idDouble => reader.readDouble(),
+        _idBool => reader.readBool(),
+        _ => null,
+      };
+
+  void _writeId(BinaryWriter writer, Object? id) {
+    switch (id) {
+      case String s:
+        writer
+          ..writeByte(_idString)
+          ..writeString(s);
+      case int i:
+        writer
+          ..writeByte(_idInt)
+          ..writeInt(i);
+      case double d:
+        writer
+          ..writeByte(_idDouble)
+          ..writeDouble(d);
+      case bool b:
+        writer
+          ..writeByte(_idBool)
+          ..writeBool(b);
+      default:
+        writer.writeByte(_idAbsent);
+    }
   }
 
   @override
@@ -161,6 +209,9 @@ class DownloadRecordAdapter extends TypeAdapter<DownloadRecord> {
         ..writeInt(segment.end)
         ..writeInt(segment.downloaded)
         ..writeInt(segment.crc32);
+    }
+    if (obj.id != null) {
+      _writeId(writer, obj.id);
     }
   }
 }
