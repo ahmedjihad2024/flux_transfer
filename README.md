@@ -1,5 +1,7 @@
 # Flux Transfer
 
+![Flux Transfer logo](https://raw.githubusercontent.com/ahmedjihad2024/flux_transfer/master/assets/flux_transfer_logo.png)
+
 [![pub package](https://img.shields.io/pub/v/flux_transfer.svg)](https://pub.dev/packages/flux_transfer)
 
 A Flutter package for downloading and uploading files. It includes progress updates, pause and resume, speed limits, retries, and saved task state. Large downloads can use multiple connections. Resumable uploads use the tus protocol.
